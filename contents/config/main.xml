@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<kcfg xmlns="http://www.kde.org/standards/kcfg/1.0"
+      xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+      xsi:schemaLocation="http://www.kde.org/standards/kcfg/1.0
+      http://www.kde.org/standards/kcfg/1.0/kcfg.xsd">
+  <kcfgfile name=""/>
+
+  <group name="General">
+    <entry name="boldPanelText" type="Bool">
+      <label>Show the panel time in bold</label>
+      <default>true</default>
+    </entry>
+    <entry name="writeHistory" type="Bool">
+      <label>Write a readable JSON file for each day</label>
+      <default>true</default>
+    </entry>
+    <entry name="maxTabs" type="Int">
+      <label>Pages shown per browser in the popup</label>
+      <default>10</default>
+      <min>1</min>
+      <max>100</max>
+    </entry>
+    <!-- Max is kept low because of the 128 KiB shell argument limit -->
+    <entry name="storedTabs" type="Int">
+      <label>Pages saved per browser, by time spent</label>
+      <default>100</default>
+      <min>20</min>
+      <max>200</max>
+    </entry>
+    <entry name="saveInterval" type="Int">
+      <label>Seconds between saves</label>
+      <default>30</default>
+      <min>5</min>
+      <max>600</max>
+    </entry>
+    <entry name="historyDateFormat" type="String">
+      <label>Date format of history file names</label>
+      <default>yyyy-MM-dd</default>
+    </entry>
+    <entry name="browsers" type="String">
+      <label>Comma-separated app names treated as browsers</label>
+      <default>firefox, chromium, chrome, brave, vivaldi, edge, opera, falkon, librewolf, zen, floorp, waterfox, konqueror</default>
+    </entry>
+  </group>
+</kcfg>

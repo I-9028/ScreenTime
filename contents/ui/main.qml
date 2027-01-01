@@ -23,7 +23,11 @@ PlasmoidItem {
     property bool paused: false
     property bool dirty: false
     property string today: Qt.formatDate(new Date(), "yyyy-MM-dd")
-    property int maxTabs: 10
+    readonly property int maxTabs: Plasmoid.configuration.maxTabs
+    readonly property int storedTabs: Plasmoid.configuration.storedTabs
+    readonly property bool writeHistory: Plasmoid.configuration.writeHistory
+    // Upper bound on pages held in memory per browser
+    readonly property int memoryTabCap: 2000
 
     // Steam/Proton windows report no app name, so the game is looked up via ps
     property string steamGameName: ""
@@ -32,12 +36,31 @@ PlasmoidItem {
     readonly property string dataDir: "$HOME/.local/share/screentime"
     readonly property string dataFile: dataDir + "/today.dat"
     readonly property string loadCmd: "cat \"" + dataFile + "\" 2>/dev/null || true"
+    // Readable copy of each day, never reset
+    readonly property string historyDir: dataDir + "/history"
     // Steam's own launcher process; its args carry the real game path
     readonly property string steamResolveCmd:
         "ps -eo args | grep -E '^[^ ]*/[r]eaper SteamLaunch' | head -n 1"
 
-    readonly property var browserPattern:
-        /\b(firefox|chromium|chrome|brave|vivaldi|edge|opera|falkon|librewolf|zen|floorp|waterfox|konqueror)\b/i
+    readonly property var browserPattern: buildBrowserPattern(Plasmoid.configuration.browsers)
+    // Only these are allowed since the file name ends up in a shell command
+    readonly property var historyFormats: ["yyyy-MM-dd", "MM-dd-yyyy", "dd-MM-yyyy"]
+
+    // "firefox, zen" -> /\b(firefox|zen)\b/i
+    function buildBrowserPattern(list) {
+        var names = String(list || "").split(",").map(function(s) {
+            return s.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+        }).filter(function(s) { return s.length > 0 })
+        if (names.length === 0) return /(?!)/
+        return new RegExp("\\b(" + names.join("|") + ")\\b", "i")
+    }
+
+    function historyFileName() {
+        var fmt = Plasmoid.configuration.historyDateFormat
+        if (historyFormats.indexOf(fmt) < 0) fmt = historyFormats[0]
+        var p = today.split("-")
+        return Qt.formatDate(new Date(p[0], p[1] - 1, p[2]), fmt) + ".json"
+    }
 
     function fmt(seconds) {
         var s = Math.floor(seconds)
@@ -84,15 +107,33 @@ PlasmoidItem {
         return arr.slice(0, maxTabs)
     }
 
-    // The saved state is passed to the shell as a single argument, which Linux
-    // caps at 128 KiB, so the tab table can't be allowed to grow forever.
+    // Pages are only dropped here, so a page that picks up later in the day
+    // still has all its time when it makes the saved top list
     function pruneTabs(tabs) {
         var keys = Object.keys(tabs)
-        if (keys.length <= 100) return
+        if (keys.length <= memoryTabCap) return
         keys.sort(function(a, b) { return tabs[b] - tabs[a] })
-        for (var i = 50; i < keys.length; i++) {
+        for (var i = Math.floor(memoryTabCap * 3 / 4); i < keys.length; i++) {
             delete tabs[keys[i]]
         }
+    }
+
+    // The saved state is passed to the shell as a single argument, which Linux
+    // caps at 128 KiB, so only the top pages of each browser get saved.
+    function topTabs(limit) {
+        var out = {}
+        for (var app in tabTimes) {
+            var tabs = tabTimes[app]
+            var keys = Object.keys(tabs)
+            if (keys.length > limit) {
+                keys.sort(function(a, b) { return tabs[b] - tabs[a] })
+                keys.length = limit
+            }
+            var kept = {}
+            for (var i = 0; i < keys.length; i++) kept[keys[i]] = tabs[keys[i]]
+            out[app] = kept
+        }
+        return out
     }
 
     function resetData() {
@@ -107,6 +148,8 @@ PlasmoidItem {
     function dayCheck() {
         var d = Qt.formatDate(new Date(), "yyyy-MM-dd")
         if (d !== today) {
+            // Flush the last few seconds of the old day first
+            if (dirty) persist()
             today = d
             resetData()
         }
@@ -210,12 +253,41 @@ PlasmoidItem {
         }
     }
 
+    // Whole seconds, largest first
+    function roundedSorted(times) {
+        var keys = Object.keys(times)
+        keys.sort(function(a, b) { return times[b] - times[a] })
+        var out = {}
+        for (var i = 0; i < keys.length; i++) out[keys[i]] = Math.round(times[keys[i]])
+        return out
+    }
+
+    function historyJson() {
+        var saved = topTabs(storedTabs)
+        var tabs = {}
+        for (var app in saved) tabs[app] = roundedSorted(saved[app])
+        return JSON.stringify({
+            date: today,
+            total: Math.round(totalTime),
+            apps: roundedSorted(appTimes),
+            tabs: tabs
+        }, null, 2) + "\n"
+    }
+
     function persist() {
-        var payload = Qt.btoa(JSON.stringify({ date: today, apps: appTimes, tabs: tabTimes }))
+        var payload = Qt.btoa(JSON.stringify({ date: today, apps: appTimes, tabs: topTabs(storedTabs) }))
         // base64 is safe inside single quotes
         runner.connectSource("mkdir -p \"" + dataDir + "\" && printf %s '"
                              + payload + "' > \"" + dataFile + "\"")
         dirty = false
+        if (!writeHistory) return
+
+        // Written to a temp file and renamed so nothing reads it half-written
+        var historyFile = historyDir + "/" + historyFileName()
+        runner.connectSource("mkdir -p \"" + historyDir + "\" && printf %s '"
+                             + Qt.btoa(historyJson()) + "' | base64 -d > \""
+                             + historyFile + ".tmp\" && mv \"" + historyFile
+                             + ".tmp\" \"" + historyFile + "\"")
     }
 
     TaskManager.TasksModel {
@@ -233,7 +305,7 @@ PlasmoidItem {
 
     // Saves are batched here rather than spawning a shell on every tick
     Timer {
-        interval: 30000
+        interval: Plasmoid.configuration.saveInterval * 1000
         running: true
         repeat: true
         onTriggered: {
@@ -275,7 +347,7 @@ PlasmoidItem {
             anchors.centerIn: parent
             width: parent.width
             text: root.fmt(root.totalTime)
-            font.bold: true
+            font.bold: Plasmoid.configuration.boldPanelText
             wrapMode: Text.NoWrap
             fontSizeMode: Text.Fit
             minimumPixelSize: 8
